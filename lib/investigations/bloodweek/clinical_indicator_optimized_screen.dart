@@ -4,7 +4,11 @@ import 'bloodweek_controller.dart';
 import 'indicators_screen.dart';
 
 class ClinicalIndicatorOptimizedScreen extends StatefulWidget {
-  const ClinicalIndicatorOptimizedScreen({super.key});
+  const ClinicalIndicatorOptimizedScreen({super.key}) : _global = false;
+
+  const ClinicalIndicatorOptimizedScreen.global({super.key}) : _global = true;
+
+  final bool _global;
 
   @override
   State<ClinicalIndicatorOptimizedScreen> createState() =>
@@ -13,8 +17,10 @@ class ClinicalIndicatorOptimizedScreen extends StatefulWidget {
 
 class _IndicatorModel {
   final String key;
-  final String title;
-  final String subtitle;
+  final String _monthlyTitle;
+  final String _monthlySubtitle;
+  final String labLabel;
+  final String unit;
   final IconData icon;
   final Color themeColor;
   final String rpcName;
@@ -27,6 +33,36 @@ class _IndicatorModel {
   int totalActive = 0;
   double percentage = 0.0;
   Set<int> affectedPcids = {};
+  num? globalThreshold;
+  String? globalComparison;
+
+  String get title {
+    final threshold = globalThreshold;
+    if (threshold == null) return _monthlyTitle;
+    final rule = switch (globalComparison) {
+      'below_dropped' => '< $threshold & Dropped',
+      'at_or_above' => '≥ $threshold',
+      'below' => '< $threshold',
+      'above_rose' => '> $threshold and Rose',
+      'at_or_below_dropped' => '≤ $threshold & Dropped',
+      'at_or_below_not_rising' => '≤ $threshold & not Rise',
+      _ => throw StateError('Unknown global indicator comparison'),
+    };
+    return '$labLabel $rule';
+  }
+
+  String get subtitle {
+    if (globalThreshold == null) return _monthlySubtitle;
+    final units = unit.isEmpty ? '' : ' ($unit)';
+    return switch (globalComparison) {
+      'below_dropped' || 'at_or_below_dropped' =>
+        'Latest result$units is lower than the previous result',
+      'above_rose' => 'Latest result$units is higher than the previous result',
+      'at_or_below_not_rising' =>
+        'Latest result$units is the same or lower than the previous result',
+      _ => 'Latest recorded result$units',
+    };
+  }
 
   // For adequacy indicators with no results in selected month
   String? lastResultMonth;
@@ -38,14 +74,17 @@ class _IndicatorModel {
 
   _IndicatorModel({
     required this.key,
-    required this.title,
-    required this.subtitle,
+    required String title,
+    required String subtitle,
+    required this.labLabel,
+    this.unit = '',
     required this.icon,
     required this.themeColor,
     required this.rpcName,
     this.isAdequacy = false,
     this.adequacyKey,
-  });
+  }) : _monthlyTitle = title,
+       _monthlySubtitle = subtitle;
 }
 
 class _ClinicalIndicatorOptimizedScreenState
@@ -58,6 +97,9 @@ class _ClinicalIndicatorOptimizedScreenState
   String? _errorMessage;
   List<_IndicatorModel> _indicators = [];
   Map<int, Map<String, dynamic>> _activePatientsMap = {};
+  int _globalRequest = 0;
+  bool _canEditThresholds = false;
+  bool _isSavingThreshold = false;
 
   @override
   void initState() {
@@ -70,6 +112,8 @@ class _ClinicalIndicatorOptimizedScreenState
     _indicators = [
       _IndicatorModel(
         key: 'hb_dropping',
+        labLabel: 'HB',
+        unit: 'g/dL',
         title: 'HB < 10 & Dropped',
         subtitle: 'Hemoglobin below 10 g/dL and dropping',
         icon: Icons.water_drop,
@@ -78,6 +122,8 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'ca_high',
+        labLabel: 'Ca',
+        unit: 'mmol/L',
         title: 'Ca > 2.6',
         subtitle: 'High serum calcium (≥ 2.6 mmol/L)',
         icon: Icons.arrow_upward,
@@ -86,6 +132,8 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'ca_low',
+        labLabel: 'Ca',
+        unit: 'mmol/L',
         title: 'Ca < 2.1',
         subtitle: 'Low serum calcium (< 2.1 mmol/L)',
         icon: Icons.arrow_downward,
@@ -94,6 +142,8 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'po4_rising',
+        labLabel: 'Po4',
+        unit: 'mmol/L',
         title: 'Po4 > 1.8 and Rose',
         subtitle: 'Elevated phosphate (> 1.8 mmol/L) & rising',
         icon: Icons.trending_up,
@@ -102,6 +152,8 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'urr_dropping',
+        labLabel: 'URR',
+        unit: '%',
         title: 'URR < 65 & Dropped',
         subtitle: 'Inadequate urea reduction ratio (≤ 65%) & dropped',
         icon: Icons.percent,
@@ -112,6 +164,7 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'ktv_dropping',
+        labLabel: 'KT/V',
         title: 'KT/V < 1.2 and Dropped',
         subtitle: 'Lab dialysis dose (≤ 1.2) & dropped',
         icon: Icons.science,
@@ -122,6 +175,8 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'pth_rising',
+        labLabel: 'PTH',
+        unit: 'pmol/L',
         title: 'PTH > 59 and Rose',
         subtitle: 'Intact parathyroid hormone (> 59 pmol/L) & rose',
         icon: Icons.health_and_safety,
@@ -130,6 +185,7 @@ class _ClinicalIndicatorOptimizedScreenState
       ),
       _IndicatorModel(
         key: 'ocm_ktv_dropping',
+        labLabel: 'OCM KT/V',
         title: 'OCM KT/V < 1.2 and Dropped',
         subtitle: 'Machine online clearance dose (≤ 1.2) & dropped',
         icon: Icons.monitor_heart,
@@ -142,6 +198,8 @@ class _ClinicalIndicatorOptimizedScreenState
   }
 
   Future<void> _fetchData() async {
+    if (widget._global) return _fetchGlobalData();
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -311,6 +369,149 @@ class _ClinicalIndicatorOptimizedScreenState
           _isLoading = false;
         });
       }
+    }
+  }
+
+  Future<void> _fetchGlobalData() async {
+    final request = ++_globalRequest;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final response = await Supabase.instance.client.rpc(
+        'get_global_indicators',
+        params: {
+          'p_vascular_access': _selectedVAccess == 'All'
+              ? null
+              : _selectedVAccess,
+        },
+      );
+      if (!mounted || request != _globalRequest) return;
+
+      final rows = List<Map<String, dynamic>>.from(response as List);
+      final byKey = {for (final row in rows) row['indicator_key']: row};
+      final affectedPatients = <int, Map<String, dynamic>>{};
+      setState(() {
+        for (final indicator in _indicators) {
+          final row = byKey[indicator.key]!;
+          final patients = List<Map<String, dynamic>>.from(
+            row['affected_patients'] as List,
+          );
+          indicator.globalThreshold = num.parse(row['threshold'].toString());
+          indicator.globalComparison = row['comparison'] as String;
+          indicator.totalActive = row['total_active'] as int;
+          indicator.testedCount = row['tested_count'] as int;
+          indicator.affectedPcids = {
+            for (final p in patients) p['pcid'] as int,
+          };
+          indicator.metCount = indicator.affectedPcids.length;
+          indicator.percentage = indicator.totalActive == 0
+              ? 0
+              : indicator.metCount * 100 / indicator.totalActive;
+          for (final patient in patients) {
+            affectedPatients[patient['pcid'] as int] = patient;
+          }
+        }
+        _activePatientsMap = affectedPatients;
+        _canEditThresholds = rows.first['can_edit_thresholds'] == true;
+        _isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || request != _globalRequest) return;
+      setState(() {
+        _errorMessage = 'Could not load global indicators.';
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _editGlobalThreshold() async {
+    final indicator = await showDialog<_IndicatorModel>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Edit indicator thresholds'),
+        children: [
+          for (final indicator in _indicators)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(indicator),
+              child: Text(indicator.title),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || indicator == null) return;
+
+    final original = indicator.globalThreshold!;
+    final formKey = GlobalKey<FormState>();
+    num? newThreshold;
+    final threshold = await showDialog<num>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(indicator.title),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            autofocus: true,
+            initialValue: '$original',
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: 'Threshold',
+              suffixText: indicator.unit.isEmpty ? null : indicator.unit,
+            ),
+            validator: (value) {
+              final number = double.tryParse(value?.trim() ?? '');
+              if (number == null || !number.isFinite || number <= 0) {
+                return 'Enter a number greater than zero.';
+              }
+              return null;
+            },
+            onSaved: (value) => newThreshold = double.parse(value!.trim()),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final form = formKey.currentState!;
+              if (!form.validate()) return;
+              form.save();
+              Navigator.of(context).pop(newThreshold);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || threshold == null || threshold == original) return;
+
+    setState(() => _isSavingThreshold = true);
+    try {
+      final saved = await Supabase.instance.client
+          .from('global_indicator_thresholds')
+          .update({'threshold': threshold})
+          .eq('indicator_key', indicator.key)
+          .eq('threshold', original)
+          .select('threshold')
+          .maybeSingle();
+      if (!mounted) return;
+      if (saved == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The threshold could not be updated.')),
+        );
+      }
+      await _fetchGlobalData();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save the threshold. Try again.')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSavingThreshold = false);
     }
   }
 
@@ -496,26 +697,68 @@ class _ClinicalIndicatorOptimizedScreenState
     return Colors.green;
   }
 
+  Widget _buildVascularAccessFilter() {
+    return DropdownButtonFormField<String>(
+      initialValue: _selectedVAccess,
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: 'Vascular Access',
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        filled: true,
+        fillColor: Colors.white,
+      ),
+      items: ['All', 'AVF', 'AVG', 'Perm. Cath']
+          .map(
+            (m) => DropdownMenuItem(
+              value: m,
+              child: Text(m, overflow: TextOverflow.ellipsis),
+            ),
+          )
+          .toList(),
+      onChanged: (v) {
+        if (v != null) {
+          setState(() => _selectedVAccess = v);
+          _fetchData();
+        }
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final showIndicators =
+        !widget._global || (!_isLoading && _errorMessage == null);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Clinical Indicator Optimized'),
+        title: Text(
+          widget._global ? 'Global Indicators' : 'Clinical Indicator Optimized',
+        ),
         backgroundColor: const Color(0xFF1E5669),
         foregroundColor: Colors.white,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.tune),
-            tooltip: 'Classic Clinical Indicators',
-            onPressed: () {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const IndicatorsScreen(),
-                ),
-              );
-            },
-          ),
+          if (!widget._global)
+            IconButton(
+              icon: const Icon(Icons.tune),
+              tooltip: 'Classic Clinical Indicators',
+              onPressed: () {
+                Navigator.pushReplacement(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const IndicatorsScreen(),
+                  ),
+                );
+              },
+            )
+          else if (_canEditThresholds)
+            IconButton(
+              icon: const Icon(Icons.tune),
+              tooltip: 'Edit indicator thresholds',
+              onPressed: showIndicators && !_isSavingThreshold
+                  ? _editGlobalThreshold
+                  : null,
+            ),
           IconButton(
             icon: const Icon(Icons.home),
             tooltip: 'Return to Home',
@@ -535,112 +778,96 @@ class _ClinicalIndicatorOptimizedScreenState
               border: Border(bottom: BorderSide(color: Colors.teal.shade100)),
             ),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 4,
-                      child: DropdownButtonFormField<int>(
-                        initialValue: _selectedYear,
-                        decoration: InputDecoration(
-                          labelText: 'Year',
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
+                if (widget._global) ...[
+                  const Text(
+                    'Latest results per patient. Percentages use all active patients in the selected group.',
+                  ),
+                  const SizedBox(height: 8),
+                  _buildVascularAccessFilter(),
+                ] else
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 4,
+                        child: DropdownButtonFormField<int>(
+                          initialValue: _selectedYear,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: 'Year',
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            filled: true,
+                            fillColor: Colors.white,
                           ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          filled: true,
-                          fillColor: Colors.white,
+                          items: List.generate(10, (i) => 2024 + i)
+                              .map(
+                                (y) => DropdownMenuItem(
+                                  value: y,
+                                  child: Text(
+                                    '$y',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _selectedYear = v);
+                              _fetchData();
+                            }
+                          },
                         ),
-                        items: List.generate(10, (i) => 2024 + i)
-                            .map(
-                              (y) => DropdownMenuItem(
-                                value: y,
-                                child: Text('$y'),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setState(() => _selectedYear = v);
-                            _fetchData();
-                          }
-                        },
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 5,
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _selectedMonth,
-                        decoration: InputDecoration(
-                          labelText: 'Month',
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 5,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: _selectedMonth,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: 'Month',
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            filled: true,
+                            fillColor: Colors.white,
                           ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          filled: true,
-                          fillColor: Colors.white,
+                          items: BloodWeekController.months
+                              .map(
+                                (m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(
+                                    m,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _selectedMonth = v);
+                              _fetchData();
+                            }
+                          },
                         ),
-                        items: BloodWeekController.months
-                            .map(
-                              (m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(m),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setState(() => _selectedMonth = v);
-                            _fetchData();
-                          }
-                        },
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 5,
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _selectedVAccess,
-                        decoration: InputDecoration(
-                          labelText: 'Vascular Access',
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          filled: true,
-                          fillColor: Colors.white,
-                        ),
-                        items: ['All', 'AVF', 'AVG', 'Perm. Cath']
-                            .map(
-                              (m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(m),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setState(() => _selectedVAccess = v);
-                            _fetchData();
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                ),
+                      const SizedBox(width: 8),
+                      Expanded(flex: 5, child: _buildVascularAccessFilter()),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -680,7 +907,7 @@ class _ClinicalIndicatorOptimizedScreenState
               onRefresh: _fetchData,
               child: ListView.builder(
                 padding: const EdgeInsets.all(12),
-                itemCount: _indicators.length,
+                itemCount: showIndicators ? _indicators.length : 0,
                 itemBuilder: (context, index) {
                   final indicator = _indicators[index];
                   return _buildIndicatorCard(indicator);
@@ -698,6 +925,9 @@ class _ClinicalIndicatorOptimizedScreenState
         indicator.isAdequacy && !indicator.hasResultThisMonth;
 
     final progressColor = _getProgressColor(indicator.percentage);
+    final remainingPercentage = indicator.totalActive == 0
+        ? '—'
+        : '${(100 - indicator.percentage).toStringAsFixed(1)}%';
 
     return Card(
       elevation: 2,
@@ -777,15 +1007,32 @@ class _ClinicalIndicatorOptimizedScreenState
                         ),
                       ),
                     )
-                  else
-                    Text(
-                      '${indicator.percentage.toStringAsFixed(1)}%',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: progressColor,
-                      ),
+                  else ...[
+                    if (widget._global) const SizedBox(width: 6),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '${indicator.percentage.toStringAsFixed(1)}%',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: progressColor,
+                          ),
+                        ),
+                        if (widget._global) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Rest $remainingPercentage',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey.shade700,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
+                  ],
                 ],
               ),
 
@@ -853,52 +1100,63 @@ class _ClinicalIndicatorOptimizedScreenState
               ],
 
               // Footer Stats Row
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        'Affected: ${isAdequacyEmpty ? 0 : indicator.metCount}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: indicator.metCount > 0 && !isAdequacyEmpty
-                              ? Colors.red.shade700
-                              : Colors.grey.shade700,
-                        ),
-                      ),
-                      if (indicator.testedCount > 0 && !isAdequacyEmpty) ...[
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    Wrap(
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
                         Text(
-                          '  (Tested: ${indicator.testedCount})',
+                          'Affected: ${isAdequacyEmpty ? 0 : indicator.metCount}',
                           style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey.shade600,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: indicator.metCount > 0 && !isAdequacyEmpty
+                                ? Colors.red.shade700
+                                : Colors.grey.shade700,
                           ),
                         ),
+                        if ((widget._global || indicator.testedCount > 0) &&
+                            !isAdequacyEmpty)
+                          Text(
+                            '(Tested: ${indicator.testedCount})',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
                       ],
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Text(
-                        'Total active: ${indicator.totalActive}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.grey.shade700,
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'Total active: ${indicator.totalActive}',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey.shade700,
+                            ),
+                          ),
                         ),
-                      ),
-                      if (indicator.metCount > 0 && !isAdequacyEmpty) ...[
-                        const SizedBox(width: 6),
-                        Icon(
-                          Icons.chevron_right,
-                          size: 18,
-                          color: Colors.teal.shade700,
-                        ),
+                        if (indicator.metCount > 0 && !isAdequacyEmpty) ...[
+                          const SizedBox(width: 6),
+                          Icon(
+                            Icons.chevron_right,
+                            size: 18,
+                            color: Colors.teal.shade700,
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

@@ -978,6 +978,15 @@ class _PatientListScreenState extends State<PatientListScreen> {
                     ),
                   );
                 }
+                if (value == 'global_indicators') {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) =>
+                          const ClinicalIndicatorOptimizedScreen.global(),
+                    ),
+                  );
+                }
                 if (value == 'about') {
                   Navigator.push(
                     context,
@@ -1040,6 +1049,16 @@ class _PatientListScreenState extends State<PatientListScreen> {
                   ),
                 ),
                 const PopupMenuDivider(),
+                const PopupMenuItem<String>(
+                  value: 'global_indicators',
+                  child: Row(
+                    children: [
+                      Icon(Icons.insights, color: Colors.teal, size: 20),
+                      SizedBox(width: 12),
+                      Text('Global Indicators'),
+                    ],
+                  ),
+                ),
                 if (_currentStaff!['medicalstaffid'] == 59726 ||
                     _currentStaff!['medicalstaffid'] == 66931 ||
                     _currentStaff!['medicalstaffid'] == 57492) ...[
